@@ -12,23 +12,36 @@ stdin/stdout. Places go by net PnL in SOL; the bot must beat holding cash.
 ## Strategy
 
 - **Entry — fresh-coin momentum breakout.** Buy a newly seen pump.fun coin
-  when its price (virtual SOL / virtual token reserves) is up >= 12% from
-  the first price seen, it is still early (3–120 trades, first seen < ~96
-  minutes ago), recent trade flow is buy-dominated (>= 55% of recent SOL
+  when its price (virtual SOL / virtual token reserves) is up >= 15% from
+  the first price seen, it is still early (3–80 trades, first seen < ~64
+  minutes ago), recent trade flow is buy-dominated (>= 60% of recent SOL
   volume is buys), and its real SOL reserves are 1–100 SOL. Coins that
   already ran > 3x from first sight are skipped — no chasing tops.
-- **Sizing.** 0.30 SOL per entry (max 0.50 SOL, never above 90% of the
+- **Sizing.** 0.20 SOL per entry (max 0.30 SOL, never above 90% of the
   per-batch size cap of 1% of real reserves), at most 5 open positions.
   Every round trip is >= 0.025 SOL, above the 0.01 SOL minimum.
-- **Exits — take-profit ladder.** Sell half at +40%, sell the rest at
-  +100%; a trailing stop arms once the peak gain passes +60% (sell all if
-  the gain falls 20 points below the peak); hard stop-loss at -25%; a
-  stale exit after ~100 minutes held without reaching +15%.
+- **Exits — take-profit ladder.** Sell half at +25%, sell the rest at
+  +60%; a trailing stop arms once the peak gain passes +40% (sell all if
+  the gain falls 12 points below the peak); hard stop-loss at -12%; a
+  stale exit after ~60 minutes held without reaching +10%.
 - **Cooldown.** A fully sold coin rests ~8 minutes before it can be
   bought again, so the bot never whipsaws the same mint.
 - **Breadth safeguard.** If the run is ~2 hours in and fewer than 12
   distinct coins have been bought, the entry bar loosens (+8%, 50% buy
   share) so the bot still reaches the 20-distinct-mint guardrail.
+
+## Revision history
+
+- **v1 (builder):** entry +12%, stop-loss -25%, take-profit +40%/+100%,
+  0.30 SOL entries. Grade-local on the dev window: net PnL -4.922 SOL
+  (-49%), 283 round trips at a 20.8% win rate, max drawdown 0.5128 —
+  just over the 0.50 guardrail, so prize-ineligible.
+- **v2 (reviser, 30 Nov 2026):** smaller entries (0.20 SOL), tighter
+  stop-loss (-12%), earlier take-profits (+25%/+60%), tighter trailing
+  stop (+40% arm / 12-point drop), stricter entry filter (+15% breakout,
+  60% buy share, 80 trades max, ~64 min max age), and a more aggressive
+  stale exit (~60 min without +10%). Full rationale in
+  `../u-eager-stork-76-8871-2-sprint-6-hour-solana-437fa3e7-REVISER-HANDOFF.md`.
 
 ## Run
 
