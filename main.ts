@@ -8,28 +8,30 @@
 // fills and the account), then `done`. The bot answers each batch with
 // exactly one `reply` echoing the batch seq and carrying its orders.
 //
-// Strategy (v2 revision, 30 Nov 2026 — revised after grade-local v1 failed
-// the drawdown guardrail; see REVISER-HANDOFF.md for the full rationale):
-//   * ENTRY — a fresh pump.fun coin that is breaking out: its price (virtual
-//     SOL reserves / virtual token reserves) is up >= 15% from the first
-//     price seen, it is still early (few trades, young in slots), its recent
-//     trade flow is buy-dominated (>= 60% of recent SOL volume is buys),
-//     and its real SOL reserves sit between 1 and 100 SOL (proven interest,
-//     not yet a giant). Coins that already ran > 3x from first sight are
-//     skipped (no chasing tops). One buy per coin, sized at min(0.3 SOL, 90%
-//     of the per-batch size cap, free cash), at most 5 open positions. If
-//     the run is ~2 hours in and fewer than 12 distinct coins have been
-//     bought, the entry bar loosens (+8%, 50% buy share) so the bot still
-//     reaches the 20-distinct-mint guardrail instead of sitting on cash.
-//   * EXITS — a take-profit ladder: sell half at +25%, sell the rest at
-//     +60%; a trailing stop once the peak gain passes +40% (sell all if it
-//     falls 12 points below the peak); a hard stop-loss at -12%; and a
-//     stale exit if a position sits > ~60 minutes without reaching +10%.
-//     A sold coin rests on cooldown (~8 minutes) before it can be bought
-//     again, so the bot never whipsaws the same mint.
+// Strategy (v3 revision, 30 Nov 2026 — second and final tuning round after
+// grade-local v2 still lost money; see REVISER2-HANDOFF.md for the full
+// rationale and the per-trade expectancy math):
+//   * ENTRY — a fresh pump.fun coin that is breaking out HARD: its price
+//     (virtual SOL reserves / virtual token reserves) is up >= 20% from
+//     the first price seen, it is still very early (few trades, young in
+//     slots), its recent trade flow is strongly buy-dominated (>= 65% of
+//     recent SOL volume is buys), and its real SOL reserves sit between
+//     2 and 50 SOL (proven interest, not yet a giant). Coins that already
+//     ran > 3x from first sight are skipped (no chasing tops). One buy
+//     per coin, sized at min(0.20 SOL, 90% of the per-batch size cap,
+//     free cash), at most 5 open positions. If the run is ~2 hours in
+//     and fewer than 12 distinct coins have been bought, the entry bar
+//     loosens (+8%, 50% buy share) so the bot still reaches the
+//     20-distinct-mint guardrail instead of sitting on cash.
+//   * EXITS — a fast take-profit ladder: sell half at +15%, sell the
+//     rest at +35%; a trailing stop once the peak gain passes +25%
+//     (sell all if it falls 8 points below the peak); a hard stop-loss
+//     at -8%; and a stale exit if a position sits > ~30 minutes without
+//     reaching +8%. A sold coin rests on cooldown (~8 minutes) before
+//     it can be bought again, so the bot never whipsaws the same mint.
 //   * GUARDRAILS — every round trip is >= 0.025 SOL (above the 0.01 SOL
 //     minimum), fees are ~1.25% per side plus 105,000 lamports per order,
-//     so the +25% first target clears costs many times over. Dust positions
+//     so the +15% first target clears costs many times over. Dust positions
 //     whose value would not cover two transaction fees are left alone for
 //     the harness to flatten at the end of the replay.
 //
@@ -169,37 +171,44 @@ type Order = BuyOrder | SellOrder;
 // ---------------------------------------------------------------------------
 // Tunables (lamports; 1 SOL = 1_000_000_000 lamports)
 //
-// v2 (30 Nov 2026): grade-local v1 returned net PnL -4.922 SOL (-49%),
-// 283 round trips at a 20.8% win rate, and max drawdown 0.5128 — just over
-// the 0.50 guardrail. The diagnosis: the -25% stop let losers bleed far
-// longer than winners were banked (+40%/+100% targets were rarely reached),
-// and 0.30 SOL entries made every loser expensive. v2 therefore trades
-// smaller, cuts losers sooner, and banks winners earlier — all changes are
-// directional and robust, not fitted to the dev window (see
-// REVISER-HANDOFF.md). Protocol structure, fee handling and determinism
+// v3 (30 Nov 2026): grade-local v2 returned net PnL -3.891 SOL, 344 round
+// trips at a 25.9% win rate, max drawdown 0.4278 (guardrail now passes).
+// Per-trade expectancy is still clearly negative: gross trading PnL
+// -2.58 SOL over 344 trips = -0.0075 SOL (-3.75% of the 0.20 SOL entry),
+// and fees add another ~-1.9% of size per trip, so breaking even needs a
+// ~+5.6pp swing in expectancy per trade. The implied averages (89 wins
+// ~+14% of size, 255 losses ~-10%) show the core problem is not the size
+// of the winners but the sheer number of losers: a +15% breakout on a
+// fresh memecoin is usually a top, not a launchpad. v3 therefore attacks
+// all three sides at once — (a) much stricter entry so fewer, better
+// breakouts are taken, (b) a faster profit ladder so winners are banked
+// before the inevitable reversal, and (c) a tighter stop plus a smaller
+// size so each loser costs roughly half what it cost in v2. All changes
+// are directional and robust, not fitted to the dev window (see
+// REVISER2-HANDOFF.md). Protocol structure, fee handling and determinism
 // are untouched.
 // ---------------------------------------------------------------------------
 
 const LAMPORTS_PER_SOL = 1_000_000_000n;
-const TARGET_BUY = 200_000_000n; // v2: 0.20 SOL per entry (was 0.30) — smaller losers, smaller drawdown
-const MAX_BUY = 300_000_000n; // v2: 0.30 SOL per entry (was 0.50)
+const TARGET_BUY = 150_000_000n; // v3: 0.15 SOL per entry (was 0.20) — each loser costs 25% less; scales PnL and drawdown down together
+const MAX_BUY = 200_000_000n; // v3: 0.20 SOL per entry (was 0.30)
 const MIN_BUY = 25_000_000n; // 0.025 SOL — comfortably above the 0.01 SOL round-trip bar
 const CASH_BUFFER = 50_000_000n; // 0.05 SOL kept back after sizing a buy
-const ENTRY_GAIN_BPS = 1500; // v2: +15% from first-seen price (was +12%) — stricter breakout
-const ENTRY_MOM_BPS = 800; // v2: +8% over the recent snapshot window (was +5%)
-const ENTRY_BUY_SHARE_PCT = 60; // v2: >= 60% of recent SOL volume is buys (was 55%)
+const ENTRY_GAIN_BPS = 2000; // v3: +20% from first-seen price (was +15%) — only confirmed breakouts; +15% breakouts were mostly tops
+const ENTRY_MOM_BPS = 1200; // v3: +12% over the recent snapshot window (was +8%) — momentum must still be accelerating at entry
+const ENTRY_BUY_SHARE_PCT = 65; // v3: >= 65% of recent SOL volume is buys (was 60%) — stronger buy dominance required
 const ENTRY_MIN_TRADES = 3;
-const ENTRY_MAX_TRADES = 80; // v2: still early in the coin's life (was 120)
-const ENTRY_MAX_AGE_SLOTS = 9600; // v2: ~64 minutes after first sighting (was ~96)
-const RESERVE_MIN = 1_000_000_000n; // 1 SOL of real reserves
-const RESERVE_MAX = 100_000_000_000n; // 100 SOL of real reserves
-const TP1_BPS = 2500; // v2: +25%: sell half (was +40%) — bank winners before they reverse
-const TP2_BPS = 6000; // v2: +60%: sell the rest (was +100%) — +100% was rarely reached
-const TRAIL_PEAK_BPS = 4000; // v2: trailing arms once peak gain passes +40% (was +60%)
-const TRAIL_DROP_BPS = 1200; // v2: sell all if gain falls 12 points below peak (was 20)
-const STOP_LOSS_BPS = -1200; // v2: -12%: sell all (was -25%) — the single biggest PnL/drawdown lever
-const STALE_SLOTS = 9000; // v2: ~60 minutes held (was ~100)
-const STALE_GAIN_BPS = 1000; // v2: ...without reaching +10%: exit (was +15%)
+const ENTRY_MAX_TRADES = 60; // v3: still very early in the coin's life (was 80)
+const ENTRY_MAX_AGE_SLOTS = 7200; // v3: ~48 minutes after first sighting (was ~64)
+const RESERVE_MIN = 2_000_000_000n; // v3: 2 SOL of real reserves (was 1) — proven interest, filters dust curves
+const RESERVE_MAX = 50_000_000_000n; // v3: 50 SOL of real reserves (was 100) — narrower band, less late-stage chasing
+const TP1_BPS = 1500; // v3: +15%: sell half (was +25%) — bank half before the usual reversal; winners peaking +15–25% now pay instead of reversing to a loss
+const TP2_BPS = 3500; // v3: +35%: sell the rest (was +60%) — +60% was rarely reached; +35% locks real runners
+const TRAIL_PEAK_BPS = 2500; // v3: trailing arms once peak gain passes +25% (was +40%)
+const TRAIL_DROP_BPS = 800; // v3: sell all if gain falls 8 points below peak (was 12) — smaller giveback on runners
+const STOP_LOSS_BPS = -800; // v3: -8%: sell all (was -12%) — losers averaged ~-10% in v2; cutting at -8% caps the loss tail, the biggest remaining PnL lever
+const STALE_SLOTS = 4500; // v3: ~30 minutes held (was ~60)
+const STALE_GAIN_BPS = 800; // v3: ...without reaching +8%: exit (was +10%) — dead positions bleed to the stop; exit them early and free the slot
 const COOLDOWN_SLOTS = 1200; // ~8 minutes before re-buying a sold mint
 const SLIPPAGE_BPS = 500; // 5% max slippage on every order
 const FLOW_WINDOW = 30; // recent trades kept per mint for buy-share
@@ -534,7 +543,7 @@ class Bot {
         if (now.n * t.firstD > t.firstN * now.d * TOP_RUN_NUM) continue;
         // Price up >= entry bar from first seen: now/first >= 1 + entryGainBps/10000
         if (now.n * t.firstD * 10000n < t.firstN * now.d * (10000n + BigInt(entryGainBps))) continue;
-        // Short momentum: up >= 5% over the snapshot window.
+        // Short momentum: up >= ENTRY_MOM_BPS over the snapshot window.
         const old = t.hist[0];
         if (now.n * old.d * 10000n < old.n * now.d * (10000n + BigInt(ENTRY_MOM_BPS))) continue;
         // Buy-dominated recent flow.
